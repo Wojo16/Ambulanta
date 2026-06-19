@@ -1,0 +1,7 @@
+.gradle/
+build/
+target/
+out/
+*.db
+*.sqlite
+*.sqlite3
