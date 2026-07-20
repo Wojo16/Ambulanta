@@ -1,9 +1,12 @@
 package com.clinic;
 
 import com.clinic.dao.CityDao;
+import com.clinic.dao.DocumentDao;
+import com.clinic.dao.ExaminationDao;
 import com.clinic.dao.PatientDao;
 import com.clinic.dao.PatientSearchCriteria;
 import com.clinic.db.DatabaseManager;
+import com.clinic.model.Examination;
 import com.clinic.model.Patient;
 import javafx.application.Application;
 import javafx.beans.property.SimpleObjectProperty;
@@ -22,9 +25,11 @@ import javafx.scene.control.DatePicker;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.Separator;
-import javafx.scene.control.SplitPane;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
+import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToolBar;
 import javafx.scene.layout.BorderPane;
@@ -34,14 +39,21 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
+import javafx.stage.FileChooser;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.UUID;
 
 public class ClinicApp extends Application {
     private static final int DEFAULT_LIMIT = 20;
@@ -57,10 +69,10 @@ public class ClinicApp extends Application {
 
     private PatientDao patientDao;
     private CityDao cityDao;
+    private ExaminationDao examinationDao;
+    private DocumentDao documentDao;
 
     private final ObservableList<Patient> patients = FXCollections.observableArrayList();
-    private final ObservableList<String> cities = FXCollections.observableArrayList();
-
     private TableView<Patient> patientTable;
     private Label statusLabel;
 
@@ -72,26 +84,15 @@ public class ClinicApp extends Application {
     private TextField searchPhone;
     private ComboBox<Object> limitBox;
 
-    private TextField firstNameField;
-    private TextField lastNameField;
-    private DatePicker birthDatePicker;
-    private ComboBox<String> genderBox;
-    private TextField jmbgField;
-    private TextField parentNameField;
-    private TextField addressField;
-    private ComboBox<String> cityBox;
-    private TextField phoneField;
-    private TextField emailField;
 
-    private Patient selectedPatient;
 
     @Override
     public void start(Stage stage) {
         DatabaseManager databaseManager = new DatabaseManager();
         patientDao = new PatientDao(databaseManager);
         cityDao = new CityDao(databaseManager);
-
-        new DataSeeder(databaseManager).seedIfEmpty(200);
+        examinationDao = new ExaminationDao(databaseManager);
+        documentDao = new DocumentDao(databaseManager);
 
         BorderPane root = new BorderPane();
         root.setTop(buildSearchSection());
@@ -107,7 +108,6 @@ public class ClinicApp extends Application {
         stage.setMinHeight(680);
         stage.show();
 
-        reloadCities();
         searchPatients();
     }
 
@@ -137,30 +137,33 @@ public class ClinicApp extends Application {
 
         Button searchButton = new Button("Pretraži");
         Button resetButton = new Button("Poništi");
+        Button newPatientButton = new Button("Novi pacijent");
+        Button editPatientButton = new Button("Izmeni");
+        Button deletePatientButton = new Button("Obriši");
         Button examinationsButton = new Button("Prikaži preglede");
-        Button dictionariesButton = new Button("Šifarnici/Rečnici");
 
         searchButton.setOnAction(event -> searchPatients());
         resetButton.setOnAction(event -> resetSearch());
-        examinationsButton.setOnAction(event -> showInformation("Pregledi", "Ovaj ekran je spreman za povezivanje sa modulom pregleda."));
-        dictionariesButton.setOnAction(event -> showCityDictionary());
+        newPatientButton.setOnAction(event -> showPatientFormDialog(null));
+        editPatientButton.setOnAction(event -> {
+            Patient p = patientTable.getSelectionModel().getSelectedItem();
+            if (p != null) showPatientFormDialog(p);
+        });
+        deletePatientButton.setOnAction(event -> deleteSelectedPatient());
+        examinationsButton.setOnAction(event -> showExaminationsDialog());
 
-        ToolBar toolBar = new ToolBar(searchButton, resetButton, new Separator(Orientation.VERTICAL), examinationsButton, dictionariesButton);
+        ToolBar toolBar = new ToolBar(searchButton, resetButton, new Separator(Orientation.VERTICAL),
+                newPatientButton, editPatientButton, deletePatientButton,
+                new Separator(Orientation.VERTICAL), examinationsButton);
         VBox wrapper = new VBox(6, grid, toolBar);
         wrapper.getStyleClass().add("top-section");
         return wrapper;
     }
 
-    private SplitPane buildMainContent() {
+    private VBox buildMainContent() {
         VBox tableArea = new VBox(6, buildPatientTable(), buildStatusBar());
         VBox.setVgrow(patientTable, Priority.ALWAYS);
-
-        VBox form = buildPatientForm();
-
-        SplitPane splitPane = new SplitPane(tableArea, form);
-        splitPane.setDividerPositions(0.68);
-        SplitPane.setResizableWithParent(form, false);
-        return splitPane;
+        return tableArea;
     }
 
     private TableView<Patient> buildPatientTable() {
@@ -190,11 +193,19 @@ public class ClinicApp extends Application {
         TableColumn<Patient, String> city = new TableColumn<>("Grad");
         city.setCellValueFactory(data -> new SimpleStringProperty(value(data.getValue().getCity())));
 
+        TableColumn<Patient, String> jmbg = new TableColumn<>("JMBG");
+        jmbg.setCellValueFactory(data -> new SimpleStringProperty(value(data.getValue().getJmbg())));
+        jmbg.setPrefWidth(110);
+
         TableColumn<Patient, String> phone = new TableColumn<>("Telefon");
         phone.setCellValueFactory(data -> new SimpleStringProperty(value(data.getValue().getPhone())));
 
-        patientTable.getColumns().addAll(id, firstName, lastName, birthDate, visitDate, visitTime, city, phone);
-        patientTable.getSelectionModel().selectedItemProperty().addListener((obs, oldValue, newValue) -> populateForm(newValue));
+        patientTable.getColumns().addAll(id, firstName, lastName, birthDate, jmbg, visitDate, visitTime, city, phone);
+        patientTable.setOnMouseClicked(event -> {
+            if (event.getClickCount() == 2 && patientTable.getSelectionModel().getSelectedItem() != null) {
+                showExaminationsDialog();
+            }
+        });
         return patientTable;
     }
 
@@ -207,90 +218,8 @@ public class ClinicApp extends Application {
         return bar;
     }
 
-    private VBox buildPatientForm() {
-        Button examinationsButton = new Button("Pregledi");
-        Button newButton = new Button("Novi pacijent");
-        Button saveButton = new Button("Sačuvaj");
-        Button deleteButton = new Button("Obriši");
 
-        examinationsButton.setOnAction(event -> showInformation("Pregledi", "Pregledi još nisu registrovani u ovom modulu kartoteke."));
-        newButton.setOnAction(event -> clearForm());
-        saveButton.setOnAction(event -> savePatient());
-        deleteButton.setOnAction(event -> deleteSelectedPatient());
 
-        HBox actions = new HBox(6, examinationsButton, newButton, saveButton, deleteButton);
-        actions.getStyleClass().add("form-actions");
-
-        firstNameField = new TextField();
-        lastNameField = new TextField();
-        birthDatePicker = new DatePicker();
-        genderBox = new ComboBox<>(FXCollections.observableArrayList("Muški", "Ženski"));
-        jmbgField = new TextField();
-
-        parentNameField = new TextField();
-        addressField = new TextField();
-        cityBox = new ComboBox<>(cities);
-        cityBox.setEditable(true);
-        phoneField = new TextField();
-        emailField = new TextField();
-
-        VBox form = new VBox(10,
-                actions,
-                section("Osnovni podaci", formGrid(
-                        "Ime", firstNameField,
-                        "Prezime", lastNameField,
-                        "Datum rođenja", birthDatePicker,
-                        "Pol", genderBox,
-                        "JMBG", jmbgField
-                )),
-                section("Kontakt i lični podaci", formGrid(
-                        "Ime roditelja", parentNameField,
-                        "Adresa", addressField,
-                        "Grad", cityBox,
-                        "Telefon", phoneField,
-                        "Email", emailField
-                )));
-        form.getStyleClass().add("patient-form");
-        form.setMinWidth(390);
-        form.setPrefWidth(430);
-        return form;
-    }
-
-    private VBox section(String title, GridPane grid) {
-        Label label = new Label(title);
-        label.getStyleClass().add("section-title");
-        VBox box = new VBox(6, label, grid);
-        box.getStyleClass().add("form-section");
-        return box;
-    }
-
-    private GridPane formGrid(Object... labelAndControlPairs) {
-        GridPane grid = new GridPane();
-        grid.setHgap(8);
-        grid.setVgap(7);
-        ColumnConstraints labels = new ColumnConstraints();
-        labels.setMinWidth(125);
-        ColumnConstraints controls = new ColumnConstraints();
-        controls.setHgrow(Priority.ALWAYS);
-        grid.getColumnConstraints().addAll(labels, controls);
-
-        for (int i = 0; i < labelAndControlPairs.length; i += 2) {
-            Label label = new Label(labelAndControlPairs[i].toString());
-            javafx.scene.Node control = (javafx.scene.Node) labelAndControlPairs[i + 1];
-            if (control instanceof TextField textField) {
-                textField.setMaxWidth(Double.MAX_VALUE);
-            }
-            if (control instanceof ComboBox<?> comboBox) {
-                comboBox.setMaxWidth(Double.MAX_VALUE);
-            }
-            if (control instanceof DatePicker datePicker) {
-                datePicker.setMaxWidth(Double.MAX_VALUE);
-            }
-            grid.add(label, 0, i / 2);
-            grid.add(control, 1, i / 2);
-        }
-        return grid;
-    }
 
     private void searchPatients() {
         if (!validateSearchCriteria()) {
@@ -347,147 +276,20 @@ public class ClinicApp extends Application {
         searchPatients();
     }
 
-    private void populateForm(Patient patient) {
-        selectedPatient = patient;
-        if (patient == null) {
-            return;
-        }
-        firstNameField.setText(value(patient.getFirstName()));
-        lastNameField.setText(value(patient.getLastName()));
-        birthDatePicker.setValue(patient.getBirthDate());
-        genderBox.setValue(patient.getGender());
-        jmbgField.setText(value(patient.getJmbg()));
-        parentNameField.setText(value(patient.getParentName()));
-        addressField.setText(value(patient.getAddress()));
-        cityBox.setValue(patient.getCity());
-        phoneField.setText(value(patient.getPhone()));
-        emailField.setText(value(patient.getEmail()));
-    }
-
-    private void clearForm() {
-        selectedPatient = null;
-        patientTable.getSelectionModel().clearSelection();
-        firstNameField.clear();
-        lastNameField.clear();
-        birthDatePicker.setValue(null);
-        genderBox.setValue(null);
-        jmbgField.clear();
-        parentNameField.clear();
-        addressField.clear();
-        cityBox.setValue(null);
-        cityBox.getEditor().clear();
-        phoneField.clear();
-        emailField.clear();
-        firstNameField.requestFocus();
-    }
-
-    private void savePatient() {
-        if (!validatePatientForm()) {
-            return;
-        }
-        try {
-            Patient patient = selectedPatient == null ? new Patient() : selectedPatient;
-            applyForm(patient);
-            if (selectedPatient == null) {
-                patientDao.insert(patient);
-            } else {
-                patientDao.update(patient);
-            }
-            addTypedCityIfNeeded(patient.getCity());
-            reloadCities();
-            searchPatients();
-            selectPatient(patient.getId());
-        } catch (SQLException ex) {
-            showError("Čuvanje nije uspelo", ex);
-        }
-    }
-
-    private boolean validatePatientForm() {
-        if (isBlank(firstNameField.getText())) {
-            showInformation("Nedostaje podatak", "Ime je obavezno.");
-            return false;
-        }
-        if (isBlank(lastNameField.getText())) {
-            showInformation("Nedostaje podatak", "Prezime je obavezno.");
-            return false;
-        }
-        if (firstNameField.getText().trim().length() > MAX_NAME_LENGTH) {
-            showInformation("Neispravan unos", "Ime može imati najviše " + MAX_NAME_LENGTH + " znakova.");
-            return false;
-        }
-        if (lastNameField.getText().trim().length() > MAX_NAME_LENGTH) {
-            showInformation("Neispravan unos", "Prezime može imati najviše " + MAX_NAME_LENGTH + " znakova.");
-            return false;
-        }
-        if (birthDatePicker.getValue() != null && birthDatePicker.getValue().isAfter(LocalDate.now())) {
-            showInformation("Neispravan datum", "Datum rođenja ne može biti u budućnosti.");
-            return false;
-        }
-        if (!isBlank(jmbgField.getText()) && !jmbgField.getText().trim().matches("\\d{" + MAX_JMBG_LENGTH + "}")) {
-            showInformation("Neispravan JMBG", "JMBG mora imati tačno " + MAX_JMBG_LENGTH + " cifara.");
-            return false;
-        }
-        if (tooLong(parentNameField, MAX_PARENT_NAME_LENGTH, "Ime roditelja")) {
-            return false;
-        }
-        if (tooLong(addressField, MAX_ADDRESS_LENGTH, "Adresa")) {
-            return false;
-        }
-        if (!isBlank(cityBox.getEditor().getText()) && cityBox.getEditor().getText().trim().length() > MAX_CITY_LENGTH) {
-            showInformation("Neispravan unos", "Grad može imati najviše " + MAX_CITY_LENGTH + " znakova.");
-            return false;
-        }
-        if (tooLong(phoneField, MAX_PHONE_LENGTH, "Telefon")) {
-            return false;
-        }
-        if (!isBlank(emailField.getText())) {
-            String email = emailField.getText().trim();
-            if (email.length() > MAX_EMAIL_LENGTH) {
-                showInformation("Neispravan unos", "Email može imati najviše " + MAX_EMAIL_LENGTH + " znakova.");
-                return false;
-            }
-            if (!email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
-                showInformation("Neispravan email", "Unesite ispravnu email adresu.");
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private boolean tooLong(TextField field, int maxLength, String label) {
-        if (!isBlank(field.getText()) && field.getText().trim().length() > maxLength) {
-            showInformation("Neispravan unos", label + " može imati najviše " + maxLength + " znakova.");
-            return true;
-        }
-        return false;
-    }
-
-    private void applyForm(Patient patient) {
-        patient.setFirstName(firstNameField.getText().trim());
-        patient.setLastName(lastNameField.getText().trim());
-        patient.setBirthDate(birthDatePicker.getValue());
-        patient.setGender(genderBox.getValue());
-        patient.setJmbg(trim(jmbgField.getText()));
-        patient.setParentName(trim(parentNameField.getText()));
-        patient.setAddress(trim(addressField.getText()));
-        patient.setCity(trim(cityBox.getEditor().getText()));
-        patient.setPhone(trim(phoneField.getText()));
-        patient.setEmail(trim(emailField.getText()));
-    }
-
     private void deleteSelectedPatient() {
-        if (selectedPatient == null || selectedPatient.getId() == null) {
+        Patient patient = patientTable.getSelectionModel().getSelectedItem();
+        if (patient == null || patient.getId() == null) {
             showInformation("Brisanje pacijenta", "Izaberite pacijenta pre brisanja.");
             return;
         }
         ButtonType delete = new ButtonType("Obriši", ButtonBar.ButtonData.OK_DONE);
         ButtonType cancel = new ButtonType("Otkaži", ButtonBar.ButtonData.CANCEL_CLOSE);
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION, "Obrisati izabranog pacijenta?", delete, cancel);
-        alert.setHeaderText(selectedPatient.getLastName() + " " + selectedPatient.getFirstName());
+        alert.setHeaderText(patient.getLastName() + " " + patient.getFirstName());
         alert.showAndWait().filter(delete::equals).ifPresent(button -> {
             try {
-                patientDao.delete(selectedPatient.getId());
-                clearForm();
+                patientDao.delete(patient.getId());
+                patientTable.getSelectionModel().clearSelection();
                 searchPatients();
             } catch (SQLException ex) {
                 showError("Brisanje nije uspelo", ex);
@@ -495,92 +297,461 @@ public class ClinicApp extends Application {
         });
     }
 
-    private void addTypedCityIfNeeded(String city) throws SQLException {
-        if (!isBlank(city) && !cities.contains(city)) {
-            cityDao.add(city);
-        }
+    private void showPatientFormDialog(Patient existing) {
+        Stage dialog = new Stage();
+        dialog.initModality(Modality.APPLICATION_MODAL);
+        dialog.setTitle(existing == null ? "Novi pacijent" : "Izmena pacijenta");
+
+        TextField firstNameField = new TextField(existing != null ? existing.getFirstName() : "");
+        TextField lastNameField = new TextField(existing != null ? existing.getLastName() : "");
+        DatePicker birthDatePicker = new DatePicker(existing != null ? existing.getBirthDate() : null);
+        ComboBox<String> genderBox = new ComboBox<>(FXCollections.observableArrayList("Muški", "Ženski"));
+        genderBox.setValue(existing != null ? existing.getGender() : null);
+        TextField jmbgField = new TextField(existing != null ? value(existing.getJmbg()) : "");
+        jmbgField.setTextFormatter(new javafx.scene.control.TextFormatter<>(change ->
+                change.getControlNewText().length() <= 13 ? change : null));
+        TextField addressField = new TextField(existing != null ? value(existing.getAddress()) : "");
+        TextField cityField = new TextField(existing != null ? value(existing.getCity()) : "");
+        TextField phoneField = new TextField(existing != null ? value(existing.getPhone()) : "");
+        TextField emailField = new TextField(existing != null ? value(existing.getEmail()) : "");
+
+        GridPane grid = new GridPane();
+        grid.setHgap(8);
+        grid.setVgap(7);
+        ColumnConstraints labels = new ColumnConstraints();
+        labels.setMinWidth(125);
+        ColumnConstraints controls = new ColumnConstraints();
+        controls.setHgrow(Priority.ALWAYS);
+        grid.getColumnConstraints().addAll(labels, controls);
+
+        grid.addRow(0, new Label("Ime:"), firstNameField);
+        grid.addRow(1, new Label("Prezime:"), lastNameField);
+        grid.addRow(2, new Label("Datum rođenja:"), birthDatePicker);
+        grid.addRow(3, new Label("Pol:"), genderBox);
+        grid.addRow(4, new Label("JMBG:"), jmbgField);
+        grid.addRow(5, new Label("Adresa:"), addressField);
+        grid.addRow(6, new Label("Grad:"), cityField);
+        grid.addRow(7, new Label("Telefon:"), phoneField);
+        grid.addRow(8, new Label("Email:"), emailField);
+
+        Button saveButton = new Button("Sačuvaj");
+        Button cancelButton = new Button("Otkaži");
+
+        saveButton.setOnAction(e -> {
+            try {
+                Patient p = existing != null ? existing : new Patient();
+                p.setFirstName(trim(firstNameField.getText()));
+                p.setLastName(trim(lastNameField.getText()));
+                p.setBirthDate(birthDatePicker.getValue());
+                p.setGender(genderBox.getValue());
+                p.setJmbg(trim(jmbgField.getText()));
+                p.setAddress(trim(addressField.getText()));
+                String city = cityField.getText().trim();
+                p.setCity(city.isBlank() ? null : city);
+                p.setPhone(trim(phoneField.getText()));
+                p.setEmail(trim(emailField.getText()));
+                if (!isBlank(city)) {
+                    cityDao.add(city);
+                }
+                if (existing == null) {
+                    patientDao.insert(p);
+                } else {
+                    patientDao.update(p);
+                }
+                searchPatients();
+                dialog.close();
+            } catch (SQLException ex) {
+                showError("Čuvanje nije uspelo", ex);
+            }
+        });
+        cancelButton.setOnAction(e -> dialog.close());
+
+        HBox actions = new HBox(6, saveButton, cancelButton);
+        VBox root = new VBox(10, grid, actions);
+        root.setPadding(new Insets(10));
+
+        dialog.setScene(new Scene(root, 420, 440));
+        dialog.showAndWait();
     }
 
-    private void selectPatient(Integer id) {
-        if (id == null) {
+    private void showExaminationsDialog() {
+        Patient patient = patientTable.getSelectionModel().getSelectedItem();
+        if (patient == null) {
+            showInformation("Pregledi", "Izaberite pacijenta pre pregleda istorije.");
             return;
         }
-        patients.stream()
-                .filter(patient -> id.equals(patient.getId()))
-                .findFirst()
-                .ifPresent(patient -> patientTable.getSelectionModel().select(patient));
-    }
-
-    private void reloadCities() {
-        try {
-            cities.setAll(cityDao.findAll());
-        } catch (SQLException ex) {
-            showError("Učitavanje gradova nije uspelo", ex);
-        }
-    }
-
-    private void showCityDictionary() {
         Stage dialog = new Stage();
-        dialog.setTitle("Šifarnici/Rečnici - gradovi");
+        dialog.setTitle("Profil pacijenta - " + patient.getLastName() + " " + patient.getFirstName());
         dialog.initModality(Modality.APPLICATION_MODAL);
 
-        ListView<String> cityList = new ListView<>(cities);
-        TextField cityName = new TextField();
-        cityName.setPromptText("Naziv grada");
+        TabPane tabPane = new TabPane();
 
-        Button add = new Button("Dodaj");
-        Button rename = new Button("Preimenuj");
-        Button delete = new Button("Obriši");
+        Tab examsTab = new Tab("Pregledi");
+        examsTab.setClosable(false);
+        examsTab.setContent(buildExaminationsTab(patient, dialog));
 
-        cityList.getSelectionModel().selectedItemProperty().addListener((obs, oldValue, newValue) -> cityName.setText(value(newValue)));
+        Tab docsTab = new Tab("Dokumenti");
+        docsTab.setClosable(false);
+        docsTab.setContent(buildDocumentsTab(patient, dialog));
 
-        add.setOnAction(event -> {
-            if (!isBlank(cityName.getText())) {
-                runCityAction(() -> cityDao.add(cityName.getText()));
-            }
-        });
-        rename.setOnAction(event -> {
-            String selected = cityList.getSelectionModel().getSelectedItem();
-            if (!isBlank(selected) && !isBlank(cityName.getText())) {
-                runCityAction(() -> cityDao.rename(selected, cityName.getText()));
-            }
-        });
-        delete.setOnAction(event -> {
-            String selected = cityList.getSelectionModel().getSelectedItem();
-            if (!isBlank(selected)) {
-                runCityAction(() -> cityDao.delete(selected));
-            }
-        });
+        tabPane.getTabs().addAll(examsTab, docsTab);
 
-        HBox buttons = new HBox(6, add, rename, delete);
-        VBox content = new VBox(8, cityList, cityName, buttons);
-        content.setPadding(new Insets(10));
+        VBox root = new VBox(8, tabPane);
+        root.setPadding(new Insets(10));
 
-        dialog.setScene(new Scene(content, 360, 440));
+        dialog.setScene(new Scene(root, 760, 520));
         dialog.showAndWait();
-        reloadCities();
     }
 
-    private void runCityAction(SqlRunnable action) {
-        try {
-            action.run();
-            reloadCities();
-        } catch (SQLException ex) {
-            showError("Izmena šifarnika nije uspela", ex);
+    private VBox buildExaminationsTab(Patient patient, Stage owner) {
+        TableView<Examination> table = new TableView<>();
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        table.setPrefHeight(360);
+
+        TableColumn<Examination, String> dateCol = new TableColumn<>("Datum");
+        dateCol.setCellValueFactory(d -> new SimpleStringProperty(formatDate(d.getValue().getExaminationDate())));
+        dateCol.setPrefWidth(90);
+
+        TableColumn<Examination, String> typeCol = new TableColumn<>("Tip");
+        typeCol.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getType()));
+        typeCol.setPrefWidth(100);
+
+        TableColumn<Examination, String> diagnosisCol = new TableColumn<>("DG");
+        diagnosisCol.setCellValueFactory(d -> new SimpleStringProperty(value(d.getValue().getDiagnosis())));
+
+        TableColumn<Examination, String> therapyCol = new TableColumn<>("TH");
+        therapyCol.setCellValueFactory(d -> new SimpleStringProperty(value(d.getValue().getTherapy())));
+
+        table.getColumns().addAll(dateCol, typeCol, diagnosisCol, therapyCol);
+
+        Button addButton = new Button("Novi izveštaj");
+        Button editButton = new Button("Izmeni");
+        Button deleteButton = new Button("Obriši");
+
+        HBox buttons = new HBox(6, addButton, editButton, deleteButton);
+
+        Runnable loadExams = () -> {
+            try {
+                ObservableList<Examination> exams = FXCollections.observableArrayList(
+                        examinationDao.findByPatientId(patient.getId()));
+                table.setItems(exams);
+            } catch (SQLException ex) {
+                showError("Učitavanje pregleda nije uspelo", ex);
+            }
+        };
+
+        loadExams.run();
+
+        addButton.setOnAction(e -> {
+            showExaminationFormDialog(owner, patient, null, loadExams);
+            loadExams.run();
+        });
+        editButton.setOnAction(e -> {
+            Examination selected = table.getSelectionModel().getSelectedItem();
+            if (selected != null) {
+                showExaminationFormDialog(owner, patient, selected, loadExams);
+                loadExams.run();
+            }
+        });
+        deleteButton.setOnAction(e -> {
+            Examination selected = table.getSelectionModel().getSelectedItem();
+            if (selected != null) {
+                try {
+                    examinationDao.delete(selected.getId());
+                    loadExams.run();
+                } catch (SQLException ex) {
+                    showError("Brisanje pregleda nije uspelo", ex);
+                }
+            }
+        });
+
+        return new VBox(8, table, buttons);
+    }
+
+    private VBox buildDocumentsTab(Patient patient, Stage owner) {
+        ListView<com.clinic.model.Document> listView = new ListView<>();
+        listView.setPrefHeight(360);
+
+        Runnable loadDocs = () -> {
+            try {
+                ObservableList<com.clinic.model.Document> docs = FXCollections.observableArrayList(
+                        documentDao.findByPatientId(patient.getId()));
+                listView.setItems(docs);
+                listView.setCellFactory(lv -> new javafx.scene.control.ListCell<>() {
+                    @Override
+                    protected void updateItem(com.clinic.model.Document item, boolean empty) {
+                        super.updateItem(item, empty);
+                        if (empty || item == null) {
+                            setText(null);
+                        } else {
+                            setText(item.getFileName() + " (" + formatFileSize(item.getFileSize()) + ")");
+                        }
+                    }
+                });
+            } catch (SQLException ex) {
+                showError("Učitavanje dokumenata nije uspelo", ex);
+            }
+        };
+
+        loadDocs.run();
+
+        Button openButton = new Button("Otvori");
+        Button attachButton = new Button("Priloži");
+        Button deleteDocButton = new Button("Obriši");
+
+        openButton.setOnAction(e -> {
+            com.clinic.model.Document doc = listView.getSelectionModel().getSelectedItem();
+            if (doc != null) {
+                try {
+                    java.awt.Desktop.getDesktop().open(new File(doc.getFilePath()));
+                } catch (IOException ex) {
+                    showError("Greška", "Ne može se otvoriti dokument: " + ex.getMessage(), null);
+                }
+            }
+        });
+
+        attachButton.setOnAction(e -> {
+            attachDocument(patient);
+            loadDocs.run();
+        });
+
+        deleteDocButton.setOnAction(e -> {
+            com.clinic.model.Document doc = listView.getSelectionModel().getSelectedItem();
+            if (doc != null) {
+                try {
+                    Files.deleteIfExists(Path.of(doc.getFilePath()));
+                    documentDao.delete(doc.getId());
+                    loadDocs.run();
+                } catch (SQLException | IOException ex) {
+                    showError("Brisanje dokumenta nije uspelo", ex);
+                }
+            }
+        });
+
+        HBox buttons = new HBox(6, openButton, attachButton, deleteDocButton);
+        return new VBox(8, listView, buttons);
+    }
+
+    private void showExaminationFormDialog(Stage owner, Patient patient, Examination existing, Runnable onSaved) {
+        Stage dialog = new Stage();
+        dialog.initOwner(owner);
+        dialog.initModality(Modality.APPLICATION_MODAL);
+        dialog.setTitle(existing == null ? "Novi izveštaj" : "Izmena izveštaja");
+
+        Label patientLabel = new Label(patient.getLastName() + " " + patient.getFirstName());
+        patientLabel.getStyleClass().add("patient-name-label");
+
+        DatePicker datePicker = new DatePicker(existing != null ? existing.getExaminationDate() : LocalDate.now());
+        ComboBox<String> typeBox = new ComboBox<>(FXCollections.observableArrayList("na terenu", "u ordinaciji"));
+        typeBox.setValue(existing != null ? existing.getType() : "u ordinaciji");
+        TextField diagnosisField = new TextField(value(existing != null ? existing.getDiagnosis() : null));
+        TextArea findingsArea = new TextArea(value(existing != null ? existing.getFindings() : null));
+        findingsArea.setPrefRowCount(4);
+        TextField therapyField = new TextField(value(existing != null ? existing.getTherapy() : null));
+
+        GridPane grid = new GridPane();
+        grid.setHgap(8);
+        grid.setVgap(8);
+        grid.setPadding(new Insets(10));
+        grid.addRow(0, new Label("Pacijent:"), patientLabel);
+        grid.addRow(1, new Label("Datum pregleda:"), datePicker);
+        grid.addRow(2, new Label("Tip:"), typeBox);
+        grid.addRow(3, new Label("Dijagnoza (DG):"), diagnosisField);
+        grid.addRow(4, new Label("Nalaz:"), findingsArea);
+        grid.addRow(5, new Label("Terapija (TH):"), therapyField);
+
+        Button saveButton = new Button("Sačuvaj");
+        Button attachButton = new Button("Priloži");
+        Button cancelButton = new Button("Otkaži");
+
+        saveButton.setOnAction(e -> {
+            if (datePicker.getValue() == null) {
+                showInformation("Greška", "Datum pregleda je obavezan.");
+                return;
+            }
+            if (typeBox.getValue() == null) {
+                showInformation("Greška", "Tip pregleda je obavezan.");
+                return;
+            }
+            try {
+                Examination exam = collectExamination(patient, existing, datePicker, typeBox, diagnosisField, findingsArea, therapyField);
+                if (existing == null) {
+                    examinationDao.insert(exam);
+                } else {
+                    examinationDao.update(exam);
+                }
+                dialog.close();
+                if (onSaved != null) onSaved.run();
+            } catch (SQLException ex) {
+                showError("Greška pri čuvanju pregleda", ex);
+            }
+        });
+
+        attachButton.setOnAction(e -> {
+            FileChooser fileChooser = new FileChooser();
+            fileChooser.setTitle("Priloži dokument");
+            fileChooser.getExtensionFilters().addAll(
+                    new FileChooser.ExtensionFilter("Svi dokumenti", "*.pdf", "*.doc", "*.docx", "*.png", "*.jpg", "*.jpeg"),
+                    new FileChooser.ExtensionFilter("PDF dokumenti", "*.pdf"),
+                    new FileChooser.ExtensionFilter("Word dokumenti", "*.doc", "*.docx"),
+                    new FileChooser.ExtensionFilter("Slike", "*.png", "*.jpg", "*.jpeg")
+            );
+            File file = fileChooser.showOpenDialog(dialog);
+            if (file != null) {
+                try {
+                    saveAttachedFile(patient, file);
+                } catch (IOException ex) {
+                    showError("Greška pri prilaganju dokumenta", ex);
+                }
+            }
+        });
+
+        cancelButton.setOnAction(e -> dialog.close());
+
+        Button printButton = new Button("Štampaj");
+        Button exportButton = new Button("Export Word");
+
+        printButton.setOnAction(e -> {
+            if (!ReportService.templateExists()) {
+                showInformation("Štampanje", "Funkcija štampanja će biti dostupna nakon što postavite template.docx u root folder.");
+                return;
+            }
+            try {
+                Examination exam = collectExamination(patient, existing, datePicker, typeBox, diagnosisField, findingsArea, therapyField);
+                if (existing == null) examinationDao.insert(exam);
+                else examinationDao.update(exam);
+                ReportService.print(patient, exam);
+                dialog.close();
+                if (onSaved != null) onSaved.run();
+            } catch (Exception ex) {
+                showError("Greška pri štampanju", ex);
+            }
+        });
+        exportButton.setOnAction(e -> {
+            if (!ReportService.templateExists()) {
+                showInformation("Export Word", "Funkcija exporta u Word će biti dostupna nakon što postavite template.docx u root folder.");
+                return;
+            }
+            try {
+                Examination exam = collectExamination(patient, existing, datePicker, typeBox, diagnosisField, findingsArea, therapyField);
+                if (existing == null) examinationDao.insert(exam);
+                else examinationDao.update(exam);
+                ReportService.exportWord(patient, exam);
+                dialog.close();
+                if (onSaved != null) onSaved.run();
+            } catch (Exception ex) {
+                showError("Greška pri exportu u Word", ex);
+            }
+        });
+
+        HBox actions = new HBox(6, saveButton, attachButton, cancelButton);
+        HBox docActions = new HBox(6, printButton, exportButton);
+
+        ColumnConstraints labelCol = new ColumnConstraints();
+        labelCol.setMinWidth(110);
+        ColumnConstraints fieldCol = new ColumnConstraints();
+        fieldCol.setHgrow(Priority.ALWAYS);
+        grid.getColumnConstraints().addAll(labelCol, fieldCol);
+
+        VBox root = new VBox(10, grid, actions, docActions);
+        root.setPadding(new Insets(10));
+
+        dialog.setScene(new Scene(root, 440, 450));
+        dialog.showAndWait();
+    }
+
+    private void attachDocument(Patient patient) {
+        FileChooser fileChooser = new FileChooser();
+        fileChooser.setTitle("Priloži dokument");
+        fileChooser.getExtensionFilters().addAll(
+                new FileChooser.ExtensionFilter("Svi dokumenti", "*.pdf", "*.doc", "*.docx", "*.png", "*.jpg", "*.jpeg"),
+                new FileChooser.ExtensionFilter("PDF dokumenti", "*.pdf"),
+                new FileChooser.ExtensionFilter("Word dokumenti", "*.doc", "*.docx"),
+                new FileChooser.ExtensionFilter("Slike", "*.png", "*.jpg", "*.jpeg")
+        );
+        File file = fileChooser.showOpenDialog(null);
+        if (file != null) {
+            try {
+                saveAttachedFile(patient, file);
+                showInformation("Prilog dodat", "Dokument " + file.getName() + " je uspešno priložen.");
+            } catch (IOException ex) {
+                showError("Greška pri prilaganju dokumenta", ex);
+            }
         }
     }
 
-    private void showInformation(String title, String message) {
-        Alert alert = new Alert(Alert.AlertType.INFORMATION, message, ButtonType.OK);
-        alert.setTitle(title);
-        alert.setHeaderText(null);
-        alert.showAndWait();
+    private void saveAttachedFile(Patient patient, File file) throws IOException {
+        String docsDir = System.getProperty("user.home") + File.separator + ".ambulanta" + File.separator + "documents" + File.separator + patient.getId();
+        Files.createDirectories(Path.of(docsDir));
+        String ext = "";
+        String name = file.getName();
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) ext = name.substring(dot);
+        String uniqueName = UUID.randomUUID().toString() + ext;
+        Path target = Path.of(docsDir, uniqueName);
+        Files.copy(file.toPath(), target, StandardCopyOption.REPLACE_EXISTING);
+
+        com.clinic.model.Document doc = new com.clinic.model.Document();
+        doc.setPatientId(patient.getId());
+        doc.setFileName(file.getName());
+        doc.setFilePath(target.toString());
+        doc.setFileSize(file.length());
+        String mime = switch (ext.toLowerCase()) {
+            case ".pdf" -> "application/pdf";
+            case ".doc" -> "application/msword";
+            case ".docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case ".png" -> "image/png";
+            case ".jpg", ".jpeg" -> "image/jpeg";
+            default -> null;
+        };
+        doc.setMimeType(mime);
+        try {
+            documentDao.insert(doc);
+        } catch (SQLException ex) {
+            throw new IOException("Greška pri čuvanju dokumenta u bazi", ex);
+        }
+    }
+
+    private Examination collectExamination(Patient patient, Examination existing,
+                                            DatePicker datePicker, ComboBox<String> typeBox,
+                                            TextField diagnosisField, TextArea findingsArea,
+                                            TextField therapyField) {
+        Examination exam = existing != null ? existing : new Examination();
+        if (existing == null) exam.setPatientId(patient.getId());
+        exam.setExaminer("MT Feniks");
+        exam.setExaminationDate(datePicker.getValue());
+        exam.setType(typeBox.getValue());
+        exam.setDiagnosis(diagnosisField.getText().isBlank() ? null : diagnosisField.getText().trim());
+        exam.setFindings(findingsArea.getText().isBlank() ? null : findingsArea.getText().trim());
+        exam.setTherapy(therapyField.getText().isBlank() ? null : therapyField.getText().trim());
+        return exam;
+    }
+
+    private String formatFileSize(Long size) {
+        if (size == null) return "";
+        if (size < 1024) return size + " B";
+        if (size < 1024 * 1024) return String.format("%.1f KB", size / 1024.0);
+        return String.format("%.1f MB", size / (1024.0 * 1024.0));
     }
 
     private void showError(String title, Exception ex) {
         Alert alert = new Alert(Alert.AlertType.ERROR, userFriendlyError(ex), ButtonType.OK);
         alert.setTitle(title);
         alert.setHeaderText(title);
+        alert.showAndWait();
+    }
+
+    private void showError(String title, String message, Exception ignored) {
+        Alert alert = new Alert(Alert.AlertType.ERROR, message, ButtonType.OK);
+        alert.setTitle(title);
+        alert.setHeaderText(title);
+        alert.showAndWait();
+    }
+
+    private void showInformation(String title, String message) {
+        Alert alert = new Alert(Alert.AlertType.INFORMATION, message, ButtonType.OK);
+        alert.setTitle(title);
+        alert.setHeaderText(null);
         alert.showAndWait();
     }
 
@@ -619,8 +790,5 @@ public class ClinicApp extends Application {
         launch(args);
     }
 
-    @FunctionalInterface
-    private interface SqlRunnable {
-        void run() throws SQLException;
-    }
+
 }

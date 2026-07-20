@@ -251,3 +251,10 @@
 .scroll-bar:vertical .track {
     -fx-background-color: transparent;
 }
+
+.patient-name-label {
+    -fx-font-weight: 700;
+    -fx-font-size: 14px;
+    -fx-text-fill: #0f172a;
+    -fx-padding: 4 0;
+}

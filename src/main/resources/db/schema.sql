@@ -30,6 +30,36 @@ CREATE INDEX IF NOT EXISTS idx_patients_birth_date ON patients(birth_date);
 CREATE INDEX IF NOT EXISTS idx_patients_city ON patients(city);
 CREATE INDEX IF NOT EXISTS idx_patients_phone ON patients(phone);
 
+CREATE TABLE IF NOT EXISTS examinations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    patient_id INTEGER NOT NULL,
+    examiner TEXT NOT NULL DEFAULT 'MT Feniks',
+    examination_date TEXT NOT NULL,
+    type TEXT NOT NULL CHECK (type IN ('na terenu', 'u ordinaciji')),
+    diagnosis TEXT,
+    findings TEXT,
+    therapy TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    FOREIGN KEY (patient_id) REFERENCES patients(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_examinations_patient_id ON examinations(patient_id);
+CREATE INDEX IF NOT EXISTS idx_examinations_date ON examinations(examination_date);
+
+CREATE TABLE IF NOT EXISTS documents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    patient_id INTEGER NOT NULL,
+    file_name TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    mime_type TEXT,
+    file_size INTEGER,
+    description TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    FOREIGN KEY (patient_id) REFERENCES patients(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_documents_patient_id ON documents(patient_id);
+
 INSERT OR IGNORE INTO cities(city_name) VALUES
     ('Beograd'),
     ('Novi Sad'),
